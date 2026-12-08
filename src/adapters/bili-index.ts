@@ -5,7 +5,7 @@ import type { Family } from '../types.js';
 import { biliSessionsRoot } from '../runtime/paths.js';
 import {
   CONTENT_SOURCES,
-  DELETE_TABLES,
+  FAMILY_TABLES,
   familyArgs,
   familyClause,
   tableColumns,
@@ -41,15 +41,15 @@ export async function openIndex(file: string, readOnly = false): Promise<Sql | u
 /** Rows this family still owns, across every table the purge deletes from. */
 export function countFamilyRows(db: Sql, family: Family): number {
   let total = 0;
-  for (const table of DELETE_TABLES) {
+  for (const { table, column } of FAMILY_TABLES) {
     const columns = tableColumns(db, table);
-    if (!columns.includes('session_id')) continue;
+    if (!columns.includes(column)) continue;
     // Pinned checkpoints are bili's GC anchor and survive by design; counting
     // them would make every verify() report a leftover that is meant to be there.
     const where =
       table === 'checkpoints' && columns.includes('pinned')
-        ? `${familyClause('session_id')} AND pinned = 0`
-        : familyClause('session_id');
+        ? `${familyClause(column)} AND pinned = 0`
+        : familyClause(column);
     try {
       const row = db.prepare(`SELECT COUNT(*) AS n FROM "${table}" WHERE ${where}`).get(...familyArgs(family)) as
         | { n?: unknown }
@@ -152,13 +152,13 @@ export function purgeFamily(db: Sql, family: Family, deleted: DeletedCounts): vo
     // Hash list and deletes must come from the same snapshot: a writer between
     // the two would leave refcounts that no longer match the rows (Codex, PR #8).
     const hashes = collectHashes(db, family);
-    for (const table of DELETE_TABLES) {
+    for (const { table, column } of FAMILY_TABLES) {
       const columns = tableColumns(db, table);
-      if (!columns.includes('session_id')) continue;
+      if (!columns.includes(column)) continue;
       const where =
         table === 'checkpoints' && columns.includes('pinned')
-          ? `${familyClause('session_id')} AND pinned = 0`
-          : familyClause('session_id');
+          ? `${familyClause(column)} AND pinned = 0`
+          : familyClause(column);
       try {
         const run = db.prepare(`DELETE FROM "${table}" WHERE ${where}`).run(...familyArgs(family)) as { changes?: unknown };
         const changes = Number(run.changes ?? 0);

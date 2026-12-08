@@ -5,9 +5,7 @@ import type {
   Adapter,
   AdapterPlan,
   AdapterResult,
-  ApplyOptions,
   Family,
-  ItemOutcome,
   PlanItem,
   PluginConfig,
   Probe,
@@ -17,14 +15,18 @@ import { inFamily } from '../core/family.js';
 import { archiveProjcacheRoot } from '../runtime/paths.js';
 
 /**
- * archive-manager's project cache lives at `<root>/sessions/*.json`. The format
- * is unknown to us, so this adapter only ever trusts one signal: a filename of
- * the shape `session-<uuid>.json`, which is the DSH session id verbatim.
+ * archive-manager's *legacy* project cache: `<root>/sessions/*.json`, or a flat
+ * `<root>/*.json` from even older builds.
  *
- * The real directory also holds many `<bare-uuid>.json` files whose contents
- * carry no session id and no parent link, so they cannot be mapped to a family.
- * Those are deliberately never touched — they are reported as `unkeyed` and the
- * plan leaves them alone.
+ * Since archive-manager 1.5.0 this is dead storage: its `projcache.js` is only a
+ * re-export of `@deepseek-ai/dsh-session-projection-cache`, the rows live in a
+ * host service, and the delete path calls
+ * `ctx.get("sessionProjectionCache").requireTable().delete(sessionId)` itself.
+ *
+ * So this adapter is **report-only by construction**: it can still show an
+ * operator that an abandoned directory exists, but it never deletes from a
+ * layout nobody writes any more. The `archiveProjcache` switch is kept for
+ * config compatibility and no longer enables writes.
  */
 const SESSION_FILE = /^session-[0-9a-zA-Z._-]+\.json$/;
 
@@ -75,11 +77,10 @@ export class ArchiveProjcacheAdapter implements Adapter {
     if (keyed > 0) capabilities.push(`sessionKeyed:${keyed}`);
     if (unkeyed > 0) capabilities.push(`unkeyed:${unkeyed}`);
     return {
-      // Only advertise as available when a reliable session-id extraction exists;
-      // a directory full of bare-uuid files is not actionable.
+      // Advertised only so the boot report can mention an abandoned directory.
       available: keyed > 0,
       root,
-      evidence: `${keyed} session-keyed file(s), ${unkeyed} unkeyed file(s) under ${root}`,
+      evidence: `${keyed} session-keyed file(s), ${unkeyed} unkeyed file(s) under ${root} (legacy layout; archive-manager >=1.5 manages its own cache)`,
       capabilities,
     };
   }
@@ -104,64 +105,25 @@ export class ArchiveProjcacheAdapter implements Adapter {
         target: file,
         bytes,
         risk: 'low',
-        ...(cfg.archiveProjcache ? {} : { reportOnly: true }),
+        reportOnly: true,
       });
     }
 
-    if (!cfg.archiveProjcache && items.length > 0) {
-      notes.push(`${items.length} projcache file(s) reported only (archiveProjcache off)`);
+    void cfg;
+    if (items.length > 0) {
+      notes.push(
+        `${items.length} legacy projcache file(s) reported only — archive-manager >=1.5.0 deletes its cache ` +
+          'through the sessionProjectionCache service, so this plugin no longer writes here',
+      );
     }
     const unkeyed = files.filter((file) => sessionIdOf(file) === undefined).length;
     if (unkeyed > 0) notes.push(`${unkeyed} projcache file(s) not session-keyed — left untouched`);
 
-    return { adapter: this.id, family, items, notes, writes: items.filter((item) => item.reportOnly !== true).length };
+    return { adapter: this.id, family, items, notes, writes: 0 };
   }
 
-  async apply(plan: AdapterPlan, opts: ApplyOptions): Promise<AdapterResult> {
-    const outcomes: ItemOutcome[] = [];
-    if (opts.dryRun) {
-      return {
-        adapter: this.id,
-        outcomes: plan.items.map((item) => ({ key: item.key, status: 'skipped' as const, reason: 'dry-run' })),
-      };
-    }
-
-    const backupRoot = path.join(opts.batchDir, 'projcache');
-    // Re-read the flag from opts.cfg so apply() stays report-only even if the
-    // plan items were built under a different config.
-    const reportOnly = !opts.cfg.archiveProjcache;
-    let backup: string | undefined;
-    let freed = 0;
-    for (const item of plan.items) {
-      if (item.reportOnly === true || reportOnly) {
-        outcomes.push({ key: item.key, status: 'reported' });
-        continue;
-      }
-      // Copy first, then unlink: a cache file that cannot be backed up is not deleted.
-      try {
-        await fs.promises.mkdir(backupRoot, { recursive: true });
-        await fs.promises.copyFile(item.target, path.join(backupRoot, path.basename(item.target)));
-      } catch (error) {
-        outcomes.push({ key: item.key, status: 'failed', detail: `backup-failed:${String(error)}` });
-        continue;
-      }
-      let bytes = 0;
-      try {
-        bytes = fs.statSync(item.target).size;
-      } catch {
-        /* already gone */
-      }
-      try {
-        await fs.promises.unlink(item.target);
-        outcomes.push({ key: item.key, status: 'done' });
-        freed += bytes;
-        backup = backupRoot;
-      } catch (error) {
-        outcomes.push({ key: item.key, status: 'failed', detail: `remove:${String(error)}` });
-      }
-    }
-
-    return { adapter: this.id, outcomes, ...(backup === undefined ? {} : { backup }), ...(freed > 0 ? { freed } : {}) };
+  async apply(plan: AdapterPlan): Promise<AdapterResult> {
+    return { adapter: this.id, outcomes: plan.items.map((item) => ({ key: item.key, status: 'reported' as const })) };
   }
 
   async verify(family: Family): Promise<VerifyResult> {
@@ -173,9 +135,11 @@ export class ArchiveProjcacheAdapter implements Adapter {
     }
     return {
       adapter: this.id,
-      ok: remaining.length === 0,
+      // Nothing is expected to be removed here any more: a leftover legacy file
+      // is reported, not a failure.
+      ok: true,
       remaining,
-      evidence: `projcache=${remaining.length}`,
+      evidence: `legacy projcache=${remaining.length} (report only)`,
     };
   }
 }

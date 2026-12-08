@@ -224,14 +224,18 @@ test('archive-projcache report-only leaves a session-keyed file untouched', asyn
   assert.ok(before.equals(fs.readFileSync(keyed)), 'session-keyed file changed under report-only');
 });
 
-test('archive-projcache removal backs up then deletes the family file only', async () => {
+test('archive-projcache only reports the legacy layout, even when the switch is on', async () => {
+  // archive-manager 1.5.0 moved this cache into the sessionProjectionCache
+  // service and deletes rows itself; the old directory is dead storage and must
+  // never be written by this plugin.
   const root = tmpdir('proj-remove');
   const keyed = writeProjcache(root, `${PARENT}.json`, JSON.stringify({ version: 7, record: {} }));
   const other = writeProjcache(root, `${OTHER}.json`, JSON.stringify({ version: 7, record: {} }));
 
   const adapter = new ArchiveProjcacheAdapter({ root });
   const plan = await adapter.plan(FAMILY, { ...CFG, archiveProjcache: true });
-  assert.equal(plan.writes, 1);
+  assert.equal(plan.writes, 0);
+  assert.ok(plan.items.every((item) => item.reportOnly === true));
 
   const batchDir = path.join(root, 'batch');
   const result = await adapter.apply(plan, {
@@ -240,8 +244,8 @@ test('archive-projcache removal backs up then deletes the family file only', asy
     batchDir,
     logger: QUIET,
   });
-  assert.equal(result.outcomes[0].status, 'done');
-  assert.ok(!fs.existsSync(keyed), 'family file still present');
-  assert.ok(fs.existsSync(other), 'unrelated file removed');
-  assert.ok(fs.existsSync(path.join(batchDir, 'projcache', `${PARENT}.json`)), 'backup missing');
+  assert.ok(result.outcomes.every((outcome) => outcome.status === 'reported'));
+  assert.ok(fs.existsSync(keyed), 'legacy family file must survive');
+  assert.ok(fs.existsSync(other), 'unrelated file must survive');
+  assert.ok(!fs.existsSync(path.join(batchDir, 'projcache')), 'nothing was backed up because nothing was removed');
 });

@@ -5,7 +5,7 @@ import { Config } from './schema.js';
 import { DEFAULTS, configPath, loadConfig, readLiveConfig } from './config.js';
 import { BiliAdapter, sweepGhostKv } from './adapters/bili.js';
 import { CostMeterAdapter } from './adapters/cost-meter.js';
-import { DshContextAdapter } from './adapters/dsh-context.js';
+import { DshContextAdapter, replayPendingDshContext } from './adapters/dsh-context.js';
 import { ArchiveProjcacheAdapter } from './adapters/archive-projcache.js';
 import { vacuumIndex } from './adapters/bili-index.js';
 import { listSnapshotFiles, readSnapshotId } from './adapters/bili-snapshots.js';
@@ -366,6 +366,14 @@ export function apply(ctx: HostContext, config?: unknown): () => void {
     if (pending !== 'none') logger.info(`session-leftover-purge: pending kv restore → ${pending}`);
   } catch (error) {
     logger.warn(`session-leftover-purge: pending kv restore failed: ${String(error)}`);
+  }
+  // Same idea for dsh-context, whose shards are rewritten from memory on a 2 s
+  // debounce: replay a removal before the plugin loads its cache.
+  try {
+    const pending = replayPendingDshContext();
+    if (pending !== 'none') logger.info(`session-leftover-purge: pending dsh-context replay → ${pending}`);
+  } catch (error) {
+    logger.warn(`session-leftover-purge: pending dsh-context replay failed: ${String(error)}`);
   }
 
   // Ghost sweep runs before the lane can start, not on the boot timer: bili

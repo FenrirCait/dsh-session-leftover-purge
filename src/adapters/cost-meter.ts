@@ -215,8 +215,8 @@ export class CostMeterAdapter implements Adapter {
     const backups = repriceBackups();
     if (cfg.costMeterReportBackups && backups.files.length > 0) {
       notes.push(
-        `${backups.files.length} cost-meter reprice backup(s) occupy ${(backups.bytes / 1024 / 1024).toFixed(0)} MB ` +
-          '(cost-meter owns them; never deleted here)',
+        `${backups.files.length} cost-meter backup(s) occupy ${(backups.bytes / 1024 / 1024).toFixed(0)} MB ` +
+          '(reprice / restore-day snapshots; cost-meter owns them, never deleted here)',
       );
     }
 
