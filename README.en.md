@@ -32,6 +32,16 @@ start; a package installed while DSH is running is not mounted into the current 
 Optional companions (missing ones are skipped, never an error): `@michengai/dsh-archive-manager`
 (delete entry point), `billion-context`, `dsh-cost-meter`, `dsh-context`.
 
+## Tested versions
+
+| Component | Verified | Notes |
+|---|---|---|
+| DeepSeek Harness | 0.2.2-rc.5 | declared range `>=0.2.0-rc.1 <0.3.0-0` |
+| billion-context | 0.1.219 | 0.1.218+ added `orphan_blocks` / `state_fields` / `l1_world` / `egress_*` and `ccr_entries.orig_hash`; followed here |
+| dsh-cost-meter | 1.9.106 | ledger shape unchanged; `before-restore-day-*` snapshots counted in the boot report |
+| dsh-context | 0.91.1 | on-disk format still `overview-cache.v3` + `format:3/sessions[]`; removals leave a marker for the next start |
+| archive-manager | 1.6.0 | still emits `api-session/removed`; projcache moved to a host service, so only legacy directories are reported |
+
 ## Usage
 
 Nothing to configure. Settings live under **Settings → Plugins → Plugin manager →
@@ -46,7 +56,7 @@ dsh-session-leftover-purge**; changes take effect immediately.
 | cost-meter detail files | off | Removes per-turn receipts (copied into trash first) |
 | cost-meter reprice backup report | on | Lists cost-meter's own `before-reprice` backups in the boot report; **never deletes them** |
 | dsh-context cache | off | Removes family entries from `overview-cache.v3` shards (report only by default) |
-| archive projcache | off | Removes session-keyed files from `session_projcache` (report only by default) |
+| archive projcache | off | **Reports** legacy `session_projcache` files only; archive-manager >=1.5.0 stores this in the host `sessionProjectionCache` service and deletes its own rows |
 | Backup retention | 7 days | `0` keeps everything |
 | Backup size cap | 2048 MB | Oldest batches go first; `0` = no cap |
 | Dry run | off | Reports only — the boot sweep obeys it too |
@@ -81,7 +91,7 @@ reconcile skips orphan detection entirely in that state — an unreadable backen
 | cost-meter ledger | detail rows only, totals preserved | off |
 | cost-meter receipts | per-turn files | off |
 | dsh-context `overview-cache.v3` | family entries dropped, `savedAt` refreshed, atomic rewrite | report only |
-| archive-manager `session_projcache` | session-keyed files only | report only |
+| archive-manager `session_projcache` (legacy) | reported only — 1.5.0+ deletes its cache itself | report only |
 
 ## Backups and restore
 
@@ -92,7 +102,7 @@ Every batch under `~/.dsh/storages/session-leftover-purge/trash/<timestamp>/` ho
 - `kv-store.json.bak` — the kv rows before the boot sweep rewrote them (deliberately not `*.json`,
   or *Restore latest backup* would replay it into bili's session tree)
 - `ledger.json` — the ledger before it was edited
-- `cost-files/`, `cache/`, `projcache/` — each adapter's originals
+- `cost-files/`, `cache/` — each adapter's originals (no projcache backups: the legacy layout is report-only)
 
 Restore is the **Restore latest backup** trigger. A locked database or ledger is never overwritten:
 the copy is staged as `*.restored-<timestamp>` for you to swap in after quitting DSH.
