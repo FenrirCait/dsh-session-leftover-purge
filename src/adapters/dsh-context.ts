@@ -353,13 +353,15 @@ export function replayPendingDshContext(root: string = dshContextRoot()): string
 
   for (const shard of shards) {
     const parsed = readShard(shard);
-    if (parsed === undefined) continue;
-    const sessions = (parsed as Record<string, unknown>).sessions as unknown[];
-    const kept = sessions.filter((record) => !families.some((family) => recordMatches(record, family)));
-    if (kept.length === sessions.length) {
-      if (sessions.some((record) => families.some((family) => recordMatches(record, family)))) stillPresent = true;
+    if (parsed === undefined) {
+      // Cannot read it → cannot prove it was cleaned. Keep the marker so the
+      // next start retries instead of silently dropping the removal (audit F1).
+      stillPresent = true;
       continue;
     }
+    const sessions = (parsed as Record<string, unknown>).sessions as unknown[];
+    const kept = sessions.filter((record) => !families.some((family) => recordMatches(record, family)));
+    if (kept.length === sessions.length) continue;
     const tmp = `${shard}.${process.pid}.purge-tmp`;
     try {
       fs.writeFileSync(tmp, JSON.stringify({ ...(parsed as Record<string, unknown>), sessions: kept, savedAt: Date.now() }));

@@ -135,8 +135,9 @@ export class BiliAdapter implements Adapter {
     const dbFile = indexDbPath(this.root());
     let backupPath: string | undefined;
     try {
-      // Never delete a row when the snapshot itself failed: a purge that cannot
-      // be rolled back is not worth the risk.
+      // The backup below is what makes the row delete reversible; a failed
+      // snapshot move only leaves that JSON in place and verify() reports it —
+      // the index side is still backed up before it is touched.
       const saved = await backupIndexDb(dbFile, path.join(opts.batchDir, 'index'));
       backupPath = path.join(opts.batchDir, 'index', saved.files[0] ?? 'index.db');
       const db = await openIndex(dbFile);

@@ -120,17 +120,28 @@ export function apply(ctx: HostContext, config?: unknown): () => void {
 
     const restoreAt = Number(cfg.restoreBackupTrigger);
     if (Number.isFinite(restoreAt) && restoreAt > state.restore) {
-      state.restore = restoreAt;
-      changed = true;
-      const result = await restoreLatest(logger);
-      logger.info(`session-leftover-purge: restore backup → ${JSON.stringify(result)}`);
+      // Triggers are actions, but "dry run" promises that nothing is moved or
+      // deleted. Skip (and leave the trigger pending) instead of acting on it
+      // behind the operator's back (audit F2).
+      if (cfg.dryRun) {
+        logger.info('session-leftover-purge: dry run — restore trigger not executed');
+      } else {
+        state.restore = restoreAt;
+        changed = true;
+        const result = await restoreLatest(logger);
+        logger.info(`session-leftover-purge: restore backup → ${JSON.stringify(result)}`);
+      }
     }
     const deleteAt = Number(cfg.deleteBackupsTrigger);
     if (Number.isFinite(deleteAt) && deleteAt > state.delete) {
-      state.delete = deleteAt;
-      changed = true;
-      const result = await deleteAllBatches(logger);
-      logger.info(`session-leftover-purge: delete backups → ${JSON.stringify(result)}`);
+      if (cfg.dryRun) {
+        logger.info('session-leftover-purge: dry run — delete-backups trigger not executed');
+      } else {
+        state.delete = deleteAt;
+        changed = true;
+        const result = await deleteAllBatches(logger);
+        logger.info(`session-leftover-purge: delete backups → ${JSON.stringify(result)}`);
+      }
     }
     const ledgerAt = Number(cfg.backupLedgerTrigger);
     if (Number.isFinite(ledgerAt) && ledgerAt > state.ledger) {

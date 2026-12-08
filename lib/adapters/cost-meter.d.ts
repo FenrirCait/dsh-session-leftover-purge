@@ -5,6 +5,7 @@ export declare class CostMeterAdapter implements Adapter {
     constructor(deps?: {
         root?: string;
     });
+    private rootDir;
     private ledgerPath;
     probe(): Promise<Probe>;
     plan(family: Family, cfg: PluginConfig): Promise<AdapterPlan>;

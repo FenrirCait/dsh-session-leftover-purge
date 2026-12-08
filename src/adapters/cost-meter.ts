@@ -121,8 +121,7 @@ function listFilesRecursive(root: string): string[] {
 }
 
 /** cost-meter keeps its own reprice snapshots beside the ledger (up to tens of MB each). */
-function repriceBackups(): { files: string[]; bytes: number } {
-  const root = costMeterRoot();
+function repriceBackups(root: string = costMeterRoot()): { files: string[]; bytes: number } {
   let entries: string[] = [];
   try {
     entries = fs.readdirSync(root).filter((name) => name.startsWith(`${LEDGER}.before-`) && name.endsWith('.json'));
@@ -145,8 +144,12 @@ export class CostMeterAdapter implements Adapter {
 
   constructor(private readonly deps: { root?: string } = {}) {}
 
+  private rootDir(): string {
+    return this.deps.root ?? costMeterRoot();
+  }
+
   private ledgerPath(): string {
-    return this.deps.root === undefined ? ledgerFile() : path.join(this.deps.root, LEDGER);
+    return path.join(this.rootDir(), LEDGER);
   }
 
   async probe(): Promise<Probe> {
@@ -154,11 +157,11 @@ export class CostMeterAdapter implements Adapter {
     const capabilities: string[] = [];
     if (fs.existsSync(file)) capabilities.push('ledger');
     if (fs.existsSync(costMeterDetailsRoot())) capabilities.push('details');
-    const backups = repriceBackups();
+    const backups = repriceBackups(this.rootDir());
     if (backups.files.length > 0) capabilities.push(`repriceBackups:${backups.files.length}`);
     return {
-      available: fs.existsSync(costMeterRoot()) || fs.existsSync(file),
-      root: this.deps.root ?? costMeterRoot(),
+      available: fs.existsSync(this.rootDir()) || fs.existsSync(file),
+      root: this.rootDir(),
       evidence: capabilities.length > 0 ? capabilities.join(', ') : 'no ledger and no detail files',
       capabilities,
     };
@@ -212,7 +215,7 @@ export class CostMeterAdapter implements Adapter {
       if (reported > 0) notes.push(`${reported} detail file(s) reported only (costMeterFiles off)`);
     }
 
-    const backups = repriceBackups();
+    const backups = repriceBackups(this.rootDir());
     if (cfg.costMeterReportBackups && backups.files.length > 0) {
       notes.push(
         `${backups.files.length} cost-meter backup(s) occupy ${(backups.bytes / 1024 / 1024).toFixed(0)} MB ` +

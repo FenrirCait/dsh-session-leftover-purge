@@ -136,7 +136,10 @@ function ghostOf(id: unknown, owners: GhostOwners): boolean {
   if (typeof id !== 'string' || !isFamilyId(id)) return false;
   if (owners.live === null) return false;
   const root = familyRootOf(id);
-  return !owners.indexed.has(root) && !owners.live.has(root);
+  // bili lists a subagent as its own `sessions` row, so an exact-id hit counts
+  // too: removing the binding while the row is still there would hide a session
+  // the panel still has (audit F4).
+  return !owners.indexed.has(id) && !owners.indexed.has(root) && !owners.live.has(root);
 }
 
 function dropGhosts(text: string, owners: GhostOwners): { text: string; dropped: number } | null {

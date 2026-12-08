@@ -137,6 +137,24 @@ export async function backupIndexDb(dbFile: string, batchDir: string): Promise<B
 }
 
 /**
+ * Reference guards for the orphan sweep, built from the schema that is actually
+ * present: an older bili has no `ccr_entries.orig_hash`, and a hard-coded union
+ * would abort the whole sweep on it.
+ */
+function contentGuardSelects(db: Sql): string[] {
+  const has = (table: string, column: string): boolean => tableColumns(db, table).includes(column);
+  const selects: string[] = [];
+  if (has('messages', 'content_hash')) selects.push('SELECT content_hash FROM messages');
+  if (has('blocks', 'summary_hash')) selects.push('SELECT summary_hash FROM blocks');
+  if (has('blocks', 'one_hash')) selects.push('SELECT one_hash FROM blocks WHERE one_hash IS NOT NULL');
+  if (has('ccr_entries', 'content_hash')) selects.push('SELECT content_hash FROM ccr_entries');
+  if (has('ccr_entries', 'orig_hash')) selects.push('SELECT orig_hash FROM ccr_entries WHERE orig_hash IS NOT NULL');
+  if (has('message_media', 'media_hash')) selects.push('SELECT media_hash FROM message_media');
+  if (has('checkpoints', 'state_hash')) selects.push('SELECT state_hash FROM checkpoints');
+  return selects;
+}
+
+/**
  * Delete the family in one transaction: rows, content refcounts, the three
  * session-keyed blobs, then the orphan sweep. Mirrors bili's own
  * `deleteSession` and keeps its `pinned` exception.
@@ -185,20 +203,16 @@ export function purgeFamily(db: Sql, family: Family, deleted: DeletedCounts): vo
     purgeKvRows(db, family, deleted);
 
     try {
-      const orphan = db
-        .prepare(
-          `DELETE FROM content WHERE refcount <= 0 AND hash NOT IN (
-             SELECT content_hash FROM messages
-             UNION SELECT summary_hash FROM blocks
-             UNION SELECT one_hash FROM blocks WHERE one_hash IS NOT NULL
-             UNION SELECT content_hash FROM ccr_entries
-             UNION SELECT media_hash FROM message_media
-             UNION SELECT state_hash FROM checkpoints
-           )`,
-        )
-        .run() as { changes?: unknown };
-      const changes = Number(orphan.changes ?? 0);
-      if (changes > 0) deleted.content = changes;
+      const guards = contentGuardSelects(db);
+      if (guards.length === 0) {
+        deleted['content:sweep-skipped'] = 'no reference tables';
+      } else {
+        const orphan = db
+          .prepare(`DELETE FROM content WHERE refcount <= 0 AND hash NOT IN (${guards.join(' UNION ')})`)
+          .run() as { changes?: unknown };
+        const changes = Number(orphan.changes ?? 0);
+        if (changes > 0) deleted.content = changes;
+      }
     } catch (error) {
       deleted['content:error'] = String(error);
     }
