@@ -5,7 +5,7 @@ import type { Family } from '../types.js';
 import { biliSessionsRoot } from '../runtime/paths.js';
 import {
   CONTENT_SOURCES,
-  DELETE_TABLES,
+  FAMILY_TABLES,
   familyArgs,
   familyClause,
   tableColumns,
@@ -41,15 +41,15 @@ export async function openIndex(file: string, readOnly = false): Promise<Sql | u
 /** Rows this family still owns, across every table the purge deletes from. */
 export function countFamilyRows(db: Sql, family: Family): number {
   let total = 0;
-  for (const table of DELETE_TABLES) {
+  for (const { table, column } of FAMILY_TABLES) {
     const columns = tableColumns(db, table);
-    if (!columns.includes('session_id')) continue;
+    if (!columns.includes(column)) continue;
     // Pinned checkpoints are bili's GC anchor and survive by design; counting
     // them would make every verify() report a leftover that is meant to be there.
     const where =
       table === 'checkpoints' && columns.includes('pinned')
-        ? `${familyClause('session_id')} AND pinned = 0`
-        : familyClause('session_id');
+        ? `${familyClause(column)} AND pinned = 0`
+        : familyClause(column);
     try {
       const row = db.prepare(`SELECT COUNT(*) AS n FROM "${table}" WHERE ${where}`).get(...familyArgs(family)) as
         | { n?: unknown }
@@ -137,6 +137,24 @@ export async function backupIndexDb(dbFile: string, batchDir: string): Promise<B
 }
 
 /**
+ * Reference guards for the orphan sweep, built from the schema that is actually
+ * present: an older bili has no `ccr_entries.orig_hash`, and a hard-coded union
+ * would abort the whole sweep on it.
+ */
+function contentGuardSelects(db: Sql): string[] {
+  const has = (table: string, column: string): boolean => tableColumns(db, table).includes(column);
+  const selects: string[] = [];
+  if (has('messages', 'content_hash')) selects.push('SELECT content_hash FROM messages');
+  if (has('blocks', 'summary_hash')) selects.push('SELECT summary_hash FROM blocks');
+  if (has('blocks', 'one_hash')) selects.push('SELECT one_hash FROM blocks WHERE one_hash IS NOT NULL');
+  if (has('ccr_entries', 'content_hash')) selects.push('SELECT content_hash FROM ccr_entries');
+  if (has('ccr_entries', 'orig_hash')) selects.push('SELECT orig_hash FROM ccr_entries WHERE orig_hash IS NOT NULL');
+  if (has('message_media', 'media_hash')) selects.push('SELECT media_hash FROM message_media');
+  if (has('checkpoints', 'state_hash')) selects.push('SELECT state_hash FROM checkpoints');
+  return selects;
+}
+
+/**
  * Delete the family in one transaction: rows, content refcounts, the three
  * session-keyed blobs, then the orphan sweep. Mirrors bili's own
  * `deleteSession` and keeps its `pinned` exception.
@@ -152,13 +170,13 @@ export function purgeFamily(db: Sql, family: Family, deleted: DeletedCounts): vo
     // Hash list and deletes must come from the same snapshot: a writer between
     // the two would leave refcounts that no longer match the rows (Codex, PR #8).
     const hashes = collectHashes(db, family);
-    for (const table of DELETE_TABLES) {
+    for (const { table, column } of FAMILY_TABLES) {
       const columns = tableColumns(db, table);
-      if (!columns.includes('session_id')) continue;
+      if (!columns.includes(column)) continue;
       const where =
         table === 'checkpoints' && columns.includes('pinned')
-          ? `${familyClause('session_id')} AND pinned = 0`
-          : familyClause('session_id');
+          ? `${familyClause(column)} AND pinned = 0`
+          : familyClause(column);
       try {
         const run = db.prepare(`DELETE FROM "${table}" WHERE ${where}`).run(...familyArgs(family)) as { changes?: unknown };
         const changes = Number(run.changes ?? 0);
@@ -185,20 +203,16 @@ export function purgeFamily(db: Sql, family: Family, deleted: DeletedCounts): vo
     purgeKvRows(db, family, deleted);
 
     try {
-      const orphan = db
-        .prepare(
-          `DELETE FROM content WHERE refcount <= 0 AND hash NOT IN (
-             SELECT content_hash FROM messages
-             UNION SELECT summary_hash FROM blocks
-             UNION SELECT one_hash FROM blocks WHERE one_hash IS NOT NULL
-             UNION SELECT content_hash FROM ccr_entries
-             UNION SELECT media_hash FROM message_media
-             UNION SELECT state_hash FROM checkpoints
-           )`,
-        )
-        .run() as { changes?: unknown };
-      const changes = Number(orphan.changes ?? 0);
-      if (changes > 0) deleted.content = changes;
+      const guards = contentGuardSelects(db);
+      if (guards.length === 0) {
+        deleted['content:sweep-skipped'] = 'no reference tables';
+      } else {
+        const orphan = db
+          .prepare(`DELETE FROM content WHERE refcount <= 0 AND hash NOT IN (${guards.join(' UNION ')})`)
+          .run() as { changes?: unknown };
+        const changes = Number(orphan.changes ?? 0);
+        if (changes > 0) deleted.content = changes;
+      }
     } catch (error) {
       deleted['content:error'] = String(error);
     }

@@ -34,6 +34,16 @@ const SESSION_TOKEN = /session-[0-9a-zA-Z._-]+/g;
 const SESSION_ID_SHAPE = /^session-[0-9a-zA-Z._-]+$/;
 const SHARD_DIR = 'overview-cache.v3';
 const MAX_JSON_BYTES = 64 * 1024 * 1024;
+/**
+ * dsh-context keeps every shard in memory and rewrites it on a 2 s debounce, so
+ * a removal can be undone by its next flush. The marker records which families
+ * were removed; the next start replays them before the plugin loads its cache.
+ */
+const PENDING_FILE = '.purge-pending.json';
+
+function pendingPath(root: string): string {
+  return path.join(root, SHARD_DIR, PENDING_FILE);
+}
 
 /**
  * Collect every `session-<uuid>` token out of an arbitrary value. `materialization`
@@ -211,9 +221,9 @@ export class DshContextAdapter implements Adapter {
       if (result.outcome.status === 'done') wrote = true;
     }
 
+    if (wrote) this.markPending(plan.family);
     return { adapter: this.id, outcomes, ...(wrote ? { backup: cacheDir } : {}), ...(freed > 0 ? { freed } : {}) };
   }
-
   /**
    * Rewrite one shard: back up the original into `batchDir/cache/`, drop the
    * family's entries, refresh `savedAt`, then atomically tmp + rename.
@@ -271,6 +281,30 @@ export class DshContextAdapter implements Adapter {
     };
   }
 
+  /**
+   * Remember the family for the next boot. Only ids are stored: the replay
+   * re-derives what to drop from the shards, so a stale marker can never
+   * resurrect anything.
+   */
+  private markPending(family: Family): void {
+    const file = pendingPath(this.root());
+    const ids = new Set<string>([family.id, ...family.children]);
+    try {
+      const previous = JSON.parse(fs.readFileSync(file, 'utf8')) as { ids?: unknown };
+      if (Array.isArray(previous.ids)) {
+        for (const id of previous.ids) if (typeof id === 'string') ids.add(id);
+      }
+    } catch {
+      /* no marker yet */
+    }
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ ids: [...ids], at: Date.now() }));
+    } catch {
+      /* losing the marker only costs the retry */
+    }
+  }
+
   async verify(family: Family): Promise<VerifyResult> {
     const remaining: PlanItem[] = [];
     for (const shard of listShards(this.root())) {
@@ -287,4 +321,58 @@ export class DshContextAdapter implements Adapter {
       evidence: `shards=${remaining.length} entries=${rows}`,
     };
   }
+}
+
+/**
+ * Re-apply a dsh-context cache removal at start, before the plugin has loaded
+ * the shards into memory. Synchronous: the marker is small (ids only) and the
+ * shards are a few hundred KB, and it must finish before dsh-context's own
+ * 2 s-debounced flush can write its stale view back (see PENDING_FILE).
+ */
+export function replayPendingDshContext(root: string = dshContextRoot()): string {
+  const marker = pendingPath(root);
+  if (!fs.existsSync(marker)) return 'none';
+
+  let ids: string[] = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(marker, 'utf8')) as { ids?: unknown };
+    if (Array.isArray(parsed.ids)) ids = parsed.ids.filter((id): id is string => typeof id === 'string');
+  } catch {
+    fs.rmSync(marker, { force: true });
+    return 'failed:bad-marker';
+  }
+  if (ids.length === 0) {
+    fs.rmSync(marker, { force: true });
+    return 'noop';
+  }
+
+  const families = ids.map((id) => ({ id, children: [] as string[] }));
+  const shards = listShards(root);
+  let removed = 0;
+  let stillPresent = false;
+
+  for (const shard of shards) {
+    const parsed = readShard(shard);
+    if (parsed === undefined) {
+      // Cannot read it → cannot prove it was cleaned. Keep the marker so the
+      // next start retries instead of silently dropping the removal (audit F1).
+      stillPresent = true;
+      continue;
+    }
+    const sessions = (parsed as Record<string, unknown>).sessions as unknown[];
+    const kept = sessions.filter((record) => !families.some((family) => recordMatches(record, family)));
+    if (kept.length === sessions.length) continue;
+    const tmp = `${shard}.${process.pid}.purge-tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ ...(parsed as Record<string, unknown>), sessions: kept, savedAt: Date.now() }));
+      fs.renameSync(tmp, shard);
+      removed += sessions.length - kept.length;
+    } catch {
+      fs.rmSync(tmp, { force: true });
+      stillPresent = true;
+    }
+  }
+
+  if (!stillPresent) fs.rmSync(marker, { force: true });
+  return removed > 0 ? 'applied' : 'noop';
 }

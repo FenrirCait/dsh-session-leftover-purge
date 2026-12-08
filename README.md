@@ -42,6 +42,16 @@ dsh plugin add https://github.com/FenrirCait/dsh-session-leftover-purge/releases
 | `dsh-cost-meter` | 账本与明细两项跳过 |
 | `dsh-context` | 概览缓存一项跳过（默认也只报告） |
 
+## 已验证版本
+
+| 组件 | 验证版本 | 备注 |
+|---|---|---|
+| DeepSeek Harness | 0.2.2-rc.5 | 兼容声明 `>=0.2.0-rc.1 <0.3.0-0` |
+| billion-context | 0.1.219 | 0.1.218+ 新增 `orphan_blocks` / `state_fields` / `l1_world` / `egress_*` 与 `ccr_entries.orig_hash`，本插件已跟进 |
+| dsh-cost-meter | 1.9.106 | 账本结构未变；`before-restore-day-*` 备份计入开机报告 |
+| dsh-context | 0.91.1 | 磁盘格式仍是 `overview-cache.v3` + `format:3/sessions[]`；改写后会留标记，下次启动重放 |
+| archive-manager | 1.6.0 | 删除事件仍为 `api-session/removed`；projcache 已迁到宿主服务，本插件只报告遗留目录 |
+
 ## 使用
 
 装好后不需要任何操作。开关在 **设置 → 插件 → 插件管理 → dsh-session-leftover-purge**，改动即时生效。
@@ -55,7 +65,7 @@ dsh plugin add https://github.com/FenrirCait/dsh-session-leftover-purge/releases
 | cost-meter 明细文件 | 关 | 删掉每轮用量凭证（先复制进 trash） |
 | cost-meter 改价备份报告 | 开 | 只在开机报告里列出 cost-meter 自己的 `before-reprice` 备份占用，**不删** |
 | dsh-context 缓存 | 关 | 清 `overview-cache.v3` 分片里的会话条目（默认只报告） |
-| archive-projcache | 关 | 清 `session_projcache` 里带会话 id 的文件（默认只报告） |
+| archive-projcache | 关 | **只报告** legacy `session_projcache` 遗留文件；archive-manager ≥1.5.0 已改为宿主 `sessionProjectionCache` 服务并自行删除，本插件不再写这里 |
 | 备份保留天数 | 7 天 | 过期即删；`0` = 永久保留 |
 | 备份体积上限 | 2048 MB | 超出后从最旧批次开始删；`0` = 不限 |
 | 演练模式 | 关 | 只报告，不移动也不删除（开机清扫同样遵守） |
@@ -66,6 +76,9 @@ dsh plugin add https://github.com/FenrirCait/dsh-session-leftover-purge/releases
 
 「恢复最近备份 / 删除全部备份 / 立即备份 cost-meter 账本」三个字段是触发器：**填一个新数字并保存**
 执行一次（DSH 的表单没有按钮，只能这样表达动作）。
+
+bili 0.1.218 起新增了 `orphan_blocks`、`state_fields`、`l1_world`（按 `ledger_id` 键）与 `egress_*` 表，并把
+`ccr_entries.orig_hash` 也算作一条内容引用。插件按 schema 探测存在即删，旧版本没有这些表时自动跳过。
 
 ## 会话存储后端
 
@@ -88,7 +101,7 @@ dsh plugin add https://github.com/FenrirCait/dsh-session-leftover-purge/releases
 - `session-…__*.json` —— 移走的 bili 快照
 - `kv-store.json.bak` —— 开机清扫改写前的 `kv_store` 原始行（后缀不是 `.json`，否则会被当成快照写回 bili 目录）
 - `ledger.json` —— 改账本前的完整副本
-- `cost-files/`、`cache/`、`projcache/` —— 各适配器改写前的原件
+- `cost-files/`、`cache/` —— 各适配器改写前的原件（projcache 不再产生备份：legacy 布局只报告）
 
 恢复入口是「恢复最近备份」触发器。数据库或账本正被占用时，插件不会强写：改成
 `*.restored-<时间戳>` 放在旁边，退出 DSH 后自行替换。

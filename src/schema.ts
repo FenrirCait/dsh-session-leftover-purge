@@ -53,7 +53,9 @@ export const Config = z.object({
   archiveProjcache: z
     .boolean()
     .default(false)
-    .description('清理 archive-manager projcache（默认只报告）/ purge archive-manager projcache (report only by default)')
+    .description(
+      '报告 archive-manager 遗留的 projcache 文件（1.5.0 起由它自己清理，本插件不再删除）/ report legacy projcache files only',
+    )
     .volatile(),
   dryRun: z
     .boolean()

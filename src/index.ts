@@ -5,7 +5,7 @@ import { Config } from './schema.js';
 import { DEFAULTS, configPath, loadConfig, readLiveConfig } from './config.js';
 import { BiliAdapter, sweepGhostKv } from './adapters/bili.js';
 import { CostMeterAdapter } from './adapters/cost-meter.js';
-import { DshContextAdapter } from './adapters/dsh-context.js';
+import { DshContextAdapter, replayPendingDshContext } from './adapters/dsh-context.js';
 import { ArchiveProjcacheAdapter } from './adapters/archive-projcache.js';
 import { vacuumIndex } from './adapters/bili-index.js';
 import { listSnapshotFiles, readSnapshotId } from './adapters/bili-snapshots.js';
@@ -120,17 +120,28 @@ export function apply(ctx: HostContext, config?: unknown): () => void {
 
     const restoreAt = Number(cfg.restoreBackupTrigger);
     if (Number.isFinite(restoreAt) && restoreAt > state.restore) {
-      state.restore = restoreAt;
-      changed = true;
-      const result = await restoreLatest(logger);
-      logger.info(`session-leftover-purge: restore backup → ${JSON.stringify(result)}`);
+      // Triggers are actions, but "dry run" promises that nothing is moved or
+      // deleted. Skip (and leave the trigger pending) instead of acting on it
+      // behind the operator's back (audit F2).
+      if (cfg.dryRun) {
+        logger.info('session-leftover-purge: dry run — restore trigger not executed');
+      } else {
+        state.restore = restoreAt;
+        changed = true;
+        const result = await restoreLatest(logger);
+        logger.info(`session-leftover-purge: restore backup → ${JSON.stringify(result)}`);
+      }
     }
     const deleteAt = Number(cfg.deleteBackupsTrigger);
     if (Number.isFinite(deleteAt) && deleteAt > state.delete) {
-      state.delete = deleteAt;
-      changed = true;
-      const result = await deleteAllBatches(logger);
-      logger.info(`session-leftover-purge: delete backups → ${JSON.stringify(result)}`);
+      if (cfg.dryRun) {
+        logger.info('session-leftover-purge: dry run — delete-backups trigger not executed');
+      } else {
+        state.delete = deleteAt;
+        changed = true;
+        const result = await deleteAllBatches(logger);
+        logger.info(`session-leftover-purge: delete backups → ${JSON.stringify(result)}`);
+      }
     }
     const ledgerAt = Number(cfg.backupLedgerTrigger);
     if (Number.isFinite(ledgerAt) && ledgerAt > state.ledger) {
@@ -366,6 +377,14 @@ export function apply(ctx: HostContext, config?: unknown): () => void {
     if (pending !== 'none') logger.info(`session-leftover-purge: pending kv restore → ${pending}`);
   } catch (error) {
     logger.warn(`session-leftover-purge: pending kv restore failed: ${String(error)}`);
+  }
+  // Same idea for dsh-context, whose shards are rewritten from memory on a 2 s
+  // debounce: replay a removal before the plugin loads its cache.
+  try {
+    const pending = replayPendingDshContext();
+    if (pending !== 'none') logger.info(`session-leftover-purge: pending dsh-context replay → ${pending}`);
+  } catch (error) {
+    logger.warn(`session-leftover-purge: pending dsh-context replay failed: ${String(error)}`);
   }
 
   // Ghost sweep runs before the lane can start, not on the boot timer: bili
